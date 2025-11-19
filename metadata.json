@@ -1,0 +1,8 @@
+{
+  "name": "LandmarkLens AI",
+  "description": "An AR-style photo tourism app that identifies landmarks, fetches real-time history via Google Search, and narrates it using Gemini TTS.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ]
+}
