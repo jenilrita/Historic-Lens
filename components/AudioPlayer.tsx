@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Play, Pause, Volume2, RefreshCw } from 'lucide-react';
+import { Play, Pause, RotateCcw, RotateCw, RefreshCw } from 'lucide-react';
 
 interface AudioPlayerProps {
   audioBuffer: AudioBuffer | null;
@@ -10,15 +10,19 @@ interface AudioPlayerProps {
 export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, audioContext, autoPlay = false }) => {
   const [isPlaying, setIsPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [currentTimeStr, setCurrentTimeStr] = useState("0:00");
+  const [durationStr, setDurationStr] = useState("0:00");
+
   const sourceRef = useRef<AudioBufferSourceNode | null>(null);
   const startTimeRef = useRef<number>(0);
-  const pauseTimeRef = useRef<number>(0);
+  const pauseTimeRef = useRef<number>(0); // Time offset in the buffer where we paused
   const animationRef = useRef<number>(0);
-  const [duration, setDuration] = useState(0);
 
   useEffect(() => {
     if (audioBuffer) {
       setDuration(audioBuffer.duration);
+      setDurationStr(formatTime(audioBuffer.duration));
       if (autoPlay) {
         play();
       }
@@ -27,31 +31,44 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, audioCont
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [audioBuffer]);
 
+  const formatTime = (seconds: number) => {
+    const m = Math.floor(seconds / 60);
+    const s = Math.floor(seconds % 60);
+    return `${m}:${s.toString().padStart(2, '0')}`;
+  };
+
   const updateProgress = () => {
     if (audioContext && isPlaying) {
       const elapsed = audioContext.currentTime - startTimeRef.current;
-      const p = Math.min((elapsed / duration) * 100, 100);
-      setProgress(p);
+      // Clamp elapsed to duration (it might slightly exceed before onended fires)
+      const clampedElapsed = Math.min(elapsed, duration);
       
+      setProgress((clampedElapsed / duration) * 100);
+      setCurrentTimeStr(formatTime(clampedElapsed));
+
       if (elapsed >= duration) {
-        setIsPlaying(false);
-        setProgress(100);
-        cancelAnimationFrame(animationRef.current);
+        handleEnd();
         return;
       }
       animationRef.current = requestAnimationFrame(updateProgress);
     }
   };
 
+  const handleEnd = () => {
+    setIsPlaying(false);
+    setProgress(100);
+    pauseTimeRef.current = 0;
+    cancelAnimationFrame(animationRef.current);
+  };
+
   const play = async () => {
     if (!audioBuffer || !audioContext) return;
     
-    // If context is suspended (browsers require gesture), resume it
     if (audioContext.state === 'suspended') {
       await audioContext.resume();
     }
 
-    // Stop existing
+    // Clean up old source
     if (sourceRef.current) {
       try { sourceRef.current.stop(); } catch(e) {}
     }
@@ -60,21 +77,20 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, audioCont
     source.buffer = audioBuffer;
     source.connect(audioContext.destination);
     
-    // Handle resuming from pause logic roughly (simplification: restart for now or offset)
-    // For simplicity in this demo, we restart playback if it finished or was stopped, 
-    // but if we wanted pause/resume we'd track offset. 
-    // Let's restart for simplicity to ensure sync.
+    // If we finished previously, restart from 0
+    if (progress >= 100) {
+      pauseTimeRef.current = 0;
+    }
+
+    // Start playing from the paused time offset
+    source.start(0, pauseTimeRef.current);
     
-    source.start(0, pauseTimeRef.current); // Start from paused time
+    // Record when we started in "AudioContext time", adjusted by how far into the buffer we are
     startTimeRef.current = audioContext.currentTime - pauseTimeRef.current;
     
     sourceRef.current = source;
     setIsPlaying(true);
     
-    source.onended = () => {
-       // Handle natural end vs stop
-    };
-
     animationRef.current = requestAnimationFrame(updateProgress);
   };
 
@@ -84,9 +100,10 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, audioCont
       sourceRef.current = null;
       setIsPlaying(false);
       cancelAnimationFrame(animationRef.current);
-      // Calculate where we paused
+      
+      // Calculate where we were in the buffer when we paused
       const elapsed = audioContext.currentTime - startTimeRef.current;
-      pauseTimeRef.current = elapsed % duration;
+      pauseTimeRef.current = elapsed;
     }
   };
 
@@ -98,49 +115,86 @@ export const AudioPlayer: React.FC<AudioPlayerProps> = ({ audioBuffer, audioCont
     setIsPlaying(false);
     setProgress(0);
     pauseTimeRef.current = 0;
+    setCurrentTimeStr("0:00");
     cancelAnimationFrame(animationRef.current);
   };
 
   const togglePlay = () => {
+    if (isPlaying) pause();
+    else play();
+  };
+
+  const seek = (seconds: number) => {
+    if (!audioBuffer) return;
+
+    // Calculate current position
+    let currentPos = pauseTimeRef.current;
+    if (isPlaying && audioContext) {
+      currentPos = audioContext.currentTime - startTimeRef.current;
+    }
+
+    // Determine new position
+    let newPos = currentPos + seconds;
+    if (newPos < 0) newPos = 0;
+    if (newPos > duration) newPos = duration;
+
+    // Apply seek
+    pauseTimeRef.current = newPos;
+    
+    // Update UI immediately
+    const p = (newPos / duration) * 100;
+    setProgress(p);
+    setCurrentTimeStr(formatTime(newPos));
+
+    // If we were playing, restart at new position
     if (isPlaying) {
-      pause();
-    } else {
-      if (progress >= 100) {
-        pauseTimeRef.current = 0; // Restart if finished
-      }
-      play();
+       play(); 
     }
   };
 
   return (
-    <div className="absolute bottom-8 left-1/2 transform -translate-x-1/2 w-[90%] max-w-md z-50">
-      <div className="bg-white/10 backdrop-blur-xl border border-white/20 p-4 rounded-2xl shadow-2xl flex items-center space-x-4">
-        
-        <button 
-          onClick={togglePlay}
-          className="w-12 h-12 flex items-center justify-center bg-cyan-500 hover:bg-cyan-400 text-white rounded-full shadow-lg transition-all transform active:scale-95 shrink-0"
+    <div className="bg-gray-900/90 backdrop-blur-2xl border border-white/10 p-4 rounded-3xl shadow-2xl shadow-black/50">
+      {/* Progress Bar */}
+      <div className="flex justify-between text-[10px] text-gray-400 mb-2 font-mono tracking-wide">
+        <span>{currentTimeStr}</span>
+        <span>{durationStr}</span>
+      </div>
+      <div className="h-1.5 bg-white/10 rounded-full overflow-hidden mb-4 cursor-pointer">
+        <div 
+          className="h-full bg-gradient-to-r from-cyan-400 to-blue-500 rounded-full transition-all duration-100 relative"
+          style={{ width: `${progress}%` }}
         >
-          {isPlaying ? <Pause className="fill-current w-5 h-5" /> : <Play className="fill-current w-5 h-5 ml-1" />}
+          <div className="absolute right-0 top-1/2 -translate-y-1/2 w-2 h-2 bg-white rounded-full shadow-sm"></div>
+        </div>
+      </div>
+
+      {/* Controls */}
+      <div className="flex items-center justify-between px-2">
+        
+        {/* Seek Back */}
+        <button 
+          onClick={() => seek(-10)}
+          className="p-2 text-gray-400 hover:text-white transition-colors rounded-full hover:bg-white/5 active:scale-95"
+          aria-label="Rewind 10 seconds"
+        >
+          <RotateCcw className="w-5 h-5" />
         </button>
 
-        <div className="flex-1 min-w-0">
-          <div className="flex justify-between text-xs text-cyan-200 mb-1 font-medium">
-            <span>Audio Guide</span>
-            <span>{isPlaying ? 'Playing' : 'Paused'}</span>
-          </div>
-          <div className="h-1.5 bg-white/20 rounded-full overflow-hidden">
-            <div 
-              className="h-full bg-gradient-to-r from-cyan-400 to-blue-500 rounded-full transition-all duration-100"
-              style={{ width: `${progress}%` }}
-            ></div>
-          </div>
-        </div>
-
+        {/* Play/Pause Main Button */}
         <button 
-          onClick={() => { pauseTimeRef.current = 0; play(); }}
-          className="p-2 text-white/70 hover:text-white transition-colors"
+          onClick={togglePlay}
+          className="w-14 h-14 flex items-center justify-center bg-white text-black rounded-full shadow-lg shadow-white/10 transition-all transform hover:scale-105 active:scale-95"
         >
-          <RefreshCw className="w-5 h-5" />
+          {isPlaying ? <Pause className="fill-current w-6 h-6" /> : <Play className="fill-current w-6 h-6 ml-1" />}
+        </button>
+
+        {/* Seek Forward */}
+        <button 
+          onClick={() => seek(10)}
+          className="p-2 text-gray-400 hover:text-white transition-colors rounded-full hover:bg-white/5 active:scale-95"
+          aria-label="Forward 10 seconds"
+        >
+          <RotateCw className="w-5 h-5" />
         </button>
       </div>
     </div>
